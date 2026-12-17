@@ -56,12 +56,12 @@ opens the photo, Esc clears the selection and Ctrl/Cmd+A selects every photo sho
 selected. "Skip to photos" is the 1st Tab stop. On the Queue page the job tiles of In progress
 and of Done are 1 Tab stop each the same way; Enter or Space opens the job.
 
-> Works only with **Immich v3.4.1 or v3.4.2**.
+> Works only with **Immich v3.4.1 to v3.4.3**.
 > It writes to Immich's database and library directly, so on any other version (or schema) it
 > stays read-only until it has been tested and updated. Each release's notes repeat its range.
 
 ## Requirements
-- **Immich v3.4.1 or v3.4.2**, with the library reachable as
+- **Immich v3.4.1 to v3.4.3**, with the library reachable as
   files.
 - An **API key of the family account** with the permissions `asset.upload`, `asset.update`,
   `asset.delete`, `stack.create`, `user.read`, `album.create` and `albumAsset.create` (or `all`).
@@ -151,7 +151,7 @@ copies are filed into their folders (the app reminds you).
 linked because they differ) and `immich_picker_last_write_timestamp_seconds`.
 
 ## Development
-Needs Node 24 and Docker. Everything runs against a throwaway local Immich (v3.4.2, the newest
+Needs Node 24 and Docker. Everything runs against a throwaway local Immich (v3.4.3, the newest
 supported) with test users (`anna`, `bob`, `family-photos`, password `password123`).
 ```sh
 npm install

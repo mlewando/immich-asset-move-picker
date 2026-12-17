@@ -1,5 +1,5 @@
 # Throwaway local Immich for development and the integration tests. Based on the official
-# v3.4.2 docker-compose.yml. Never point this at real data.
+# v3.4.3 docker-compose.yml. Never point this at real data.
 #
 # IMMICH_VERSION picks the Immich version, default the newest supported (keep in step with
 # dev/seed.ts). Immich can't downgrade its database, so switch with npm run dev:reset first,
@@ -14,7 +14,7 @@ name: immich-picker-dev
 
 services:
   immich-server:
-    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-v3.4.2}
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-v3.4.3}
     environment:
       DB_HOSTNAME: database
       DB_USERNAME: postgres
