@@ -1,0 +1,20 @@
+# Override for dev/compose.yml: Immich's upload/ on its own mount, as on a host that keeps it on a
+# local disk off the library share. A separate bind mount, so Immich's move of a new file to
+# library/ crosses mounts (EXDEV → copy + unlink), as in production.
+#
+#   npm run dev:reset
+#   npm run dev:up:split    then npm run dev:seed (sees dev/.data/upload: turns on Immich's
+#                           Storage Template, writes PICKER_UPLOAD_DIR)
+#   picker container: docker compose -f dev/compose.yml -f dev/compose.split-upload.yml \
+#                       --profile app up --build picker
+# Back to 1 mount: npm run dev:reset, then npm run dev:up.
+services:
+  immich-server:
+    volumes:
+      - ./.data/upload:/data/upload
+
+  picker:
+    environment:
+      PICKER_UPLOAD_DIR: /upload
+    volumes:
+      - ./.data/upload:/upload:ro

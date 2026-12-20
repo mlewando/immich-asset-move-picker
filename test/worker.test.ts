@@ -7,7 +7,8 @@ import {
 } from '../src/immich/index.ts';
 import { openQueue, type Queue } from '../src/queue.ts';
 import {
-  checkThumbnails, createWorker, LINK_MISMATCH, runAlbumCleanups, runGiveBack, runMove, THUMBNAIL_STALL_MS, type JobDeps,
+  checkShare, checkThumbnails, createWorker, LINK_MISMATCH, runAlbumCleanups, runGiveBack, runMove, SHARE_STALL_MS,
+  THUMBNAIL_STALL_MS, type JobDeps,
 } from '../src/worker.ts';
 
 const MEMBER = '00000000-0000-4000-8000-0000000a0001';
@@ -27,6 +28,8 @@ function fakeImmich(assets: Record<string, string>, units: Record<string, string
   const family = new Set<string>();
   // Originals whose family copy has no thumbnails yet (default: all ready).
   const noThumbs = new Set<string>();
+  // Originals with a file still in upload/, off the library share (default: none).
+  const notOnShare = new Set<string>();
   // Album names per asset id (default none). Not in `calls`: it only feeds the history.
   const albums: Record<string, string[]> = {};
   // Originals whose bytes the family account already has: not uploaded.
@@ -89,6 +92,10 @@ function fakeImmich(assets: Record<string, string>, units: Record<string, string
       calls.push(`link:${ids.join(',')}`);
       return ids.map((id) => links[id] ?? { id, path: `/data/upload/${id}`, result: 'linked' });
     },
+    // Not in `calls`: a check, no change.
+    async offShare(ids) {
+      return new Set(ids.filter((id) => notOnShare.has(id)));
+    },
     async copyToFamily(id) {
       calls.push(`copy:${id}`);
       if (failNext.copyToFamily) {
@@ -116,7 +123,7 @@ function fakeImmich(assets: Record<string, string>, units: Record<string, string
       });
     },
   };
-  return { immich, calls, failNext, assets, links, plans, family, noThumbs, albums, inFamily, copies, goneAlbums, sources };
+  return { immich, calls, failNext, assets, links, plans, family, noThumbs, notOnShare, albums, inFamily, copies, goneAlbums, sources };
 }
 
 function setup(assets: Record<string, string>, units: Record<string, string[]> = {}) {
@@ -724,6 +731,100 @@ test('worker: a move failed by the thumbnail check is logged', async () => {
   }
   assert.equal(logged.length, 1);
   assert.match(logged[0]!, /^move 1 failed: Immich made no thumbnails for 30 min/);
+});
+
+// --- waiting for the library share (upload/ on its own mount) -----------------------------------
+// Moves a, b, … up to 'archived' with a file still in upload/: all waiting.
+const shareMoves = async (s: ReturnType<typeof setup>, ids: string[]) => {
+  for (const id of ids) {
+    s.notOnShare.add(id);
+    const m = claim(s.queue, id);
+    assert.equal(await runMove(s.deps, m), 'waiting');
+    s.queue.wait(m.id);
+  }
+  s.calls.length = 0;
+};
+
+test('share: a file still in upload/ → linked early, the move waits at "archived"; on the share it links again', async () => {
+  const s = setup({ a: 'timeline' });
+  s.notOnShare.add('a');
+  const m = claim(s.queue, 'a');
+  assert.equal(await runMove(s.deps, m), 'waiting');
+  assert.deepEqual(s.calls, ['copy:a', 'archive:a', 'link:a'], 'linked early anyway');
+  s.queue.wait(m.id);
+  assert.equal(s.queue.claimNext(), null, 'not claimed while waiting');
+  assert.equal(s.queue.waitingAt('archived'), 1);
+  assert.deepEqual(await checkShare(s.deps), { ready: [], failed: [] });
+
+  s.notOnShare.delete('a');
+  s.calls.length = 0;
+  assert.equal((await checkShare(s.deps)).ready.length, 1);
+  const again = s.queue.claimNext()!;
+  assert.deepEqual([again.step, again.waitingSince], ['archived', null]);
+  assert.equal(await runMove(s.deps, again), 'done');
+  assert.deepEqual(s.calls, ['link:a', 'thumbs:a'], 'no copy or archive again');
+  assert.deepEqual(
+    s.queue.events(m.id)!.filter((e) => e.type === 'waiting').map((e) => e.step),
+    ['archived'],
+  );
+});
+
+test('share: a pair on 2 filesystems (pending) waits like a file off the share', async () => {
+  const s = setup({ a: 'timeline' });
+  s.links.a = { id: 'a', path: '/data/upload/a', result: 'pending', reason: 'not on the library share yet' };
+  const m = claim(s.queue, 'a');
+  assert.equal(await runMove(s.deps, m), 'waiting');
+  assert.equal(s.queue.failed().length, 0);
+  assert.equal(s.queue.counter(LINK_MISMATCH), 0);
+});
+
+test('share: no wait when every file is on the share (upload/ on the share, as before)', async () => {
+  const s = setup({ a: 'timeline' });
+  assert.equal(await runMove(s.deps, claim(s.queue, 'a')), 'done');
+  assert.equal(s.queue.waitingAt('archived'), 0);
+});
+
+test('share: waiting moves are not taken for thumbnail waits, nor the other way round', async () => {
+  const s = setup({ a: 'timeline', b: 'timeline' });
+  await shareMoves(s, ['a']);
+  await waitingMoves(s, ['b']);
+  s.notOnShare.delete('a');
+  assert.deepEqual((await checkThumbnails(s.deps)).done, []);
+  assert.deepEqual((await checkShare(s.deps)).ready.map((j) => j.sourceAssetId), ['a']);
+});
+
+test('share: a long wait is fine while other moves get there; none for 24 h → failed; Retry waits again', async () => {
+  const s = setup({ a: 'timeline', b: 'timeline' });
+  await shareMoves(s, ['a', 'b']);
+  await sleep(100);
+  s.notOnShare.delete('b');
+  await checkShare(s.deps);
+  await runMove(s.deps, s.queue.claimNext()!); // b links on the share: progress
+  // a has waited ~150 ms > 120, but b got there just now: Immich files, just slowly.
+  await checkShare(s.deps, { now: Date.now() + 50, stallMs: 120 });
+  assert.equal(s.queue.failed().length, 0);
+
+  await checkShare(s.deps, { now: Date.now() + SHARE_STALL_MS + 1000 });
+  const failed = row(s.queue)!;
+  assert.match(failed.error!, /filed no photos on the library share for 24 h/);
+  assert.equal(failed.step, 'archived');
+
+  assert.equal(s.queue.retry(failed.id), true);
+  assert.equal(await runMove(s.deps, s.queue.claimNext()!), 'waiting');
+});
+
+test('worker: a move waiting for the share does not hold up the next job; a later check finishes it', async () => {
+  const s = setup({ a: 'timeline', b: 'timeline' });
+  s.notOnShare.add('a');
+  s.queue.enqueue('move', ['a', 'b'], { memberId: MEMBER });
+  const wk = createWorker({ ...s.deps, guard: async () => ok, log: silent, waitCheckMs: 0 });
+  wk.kick();
+  await wk.idle();
+  assert.deepEqual(s.queue.counts(), { pending: 1, running: 0, done: 1, failed: 0 });
+  s.notOnShare.delete('a');
+  wk.kick();
+  await wk.idle();
+  assert.deepEqual(s.queue.counts(), { pending: 0, running: 0, done: 2, failed: 0 });
 });
 
 // --- give back -----------------------------------------------------------------------------------

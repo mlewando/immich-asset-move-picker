@@ -67,7 +67,8 @@ _Avoid_: dedup, symlink
 1 queued Move to family or Give back, run by the in-process worker step by step; each step is
 recorded, so a failure or restart resumes where it stopped. A move's last step waits for Immich
 to make the family copy's thumbnails (shown as "processing thumbnails"), without holding up other
-jobs.
+jobs. With `upload/` on its own mount, a move also waits before that for Immich to move its files
+to the library share (shown as "waiting for the library share"), and links them there.
 
 **Job history**:
 Everything that happened to 1 job, oldest first: queued (by whom), each step done, waits,

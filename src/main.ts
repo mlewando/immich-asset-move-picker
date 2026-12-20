@@ -62,6 +62,7 @@ const publishMetrics = (): void => {
         failed: counts.failed,
         pending: counts.pending + counts.running,
         oldestPendingAt: queue.oldestPendingAt(),
+        waitingForShare: queue.waitingAt('archived'),
         linkMismatchTotal: queue.counter(LINK_MISMATCH),
       },
       new Date(),

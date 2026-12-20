@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, sy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { linkToFamily, type LinkPair } from '../src/immich/link.ts';
+import { linkToFamily, type LinkDeps, type LinkPair } from '../src/immich/link.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'picker-link-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -27,7 +27,9 @@ function pair(original: string, family: string | null, over: Partial<LinkPair> =
   };
 }
 const local = (p: string) => join(root, p.replace(/^\/data\//, ''));
-const run = (pairs: LinkPair[]) => linkToFamily({ pairs: async () => pairs, localPath: local }, pairs.map((p) => p.originalId));
+const onShare = () => true;
+const run = (pairs: LinkPair[], deps: Partial<LinkDeps> = {}) =>
+  linkToFamily({ pairs: async () => pairs, localPath: local, onShare, ...deps }, pairs.map((p) => p.originalId));
 const ino = (p: string) => statSync(local(p)).ino;
 
 test('same bytes → original name now points to the family file (1 inode, 2 links); repeat = already', async () => {
@@ -59,12 +61,29 @@ test('symlink is not a regular file → mismatch', async () => {
   assert.equal((await run([p]))[0]!.result, 'mismatch');
 });
 
+test('upload/ off the share but 1 filesystem: linked early; split by a copy + unlink → linked again', async () => {
+  const p = pair('photo bytes', 'photo bytes');
+  const offShare = { onShare: (path: string) => !path.startsWith('/data/upload/') };
+  assert.equal((await run([p], offShare))[0]!.result, 'linked');
+  assert.equal(ino(p.originalPath), ino(p.familyPath!));
+
+  // Immich's move of the family name to the share across filesystems: copy, then unlink the old.
+  mkdirSync(join(root, 'library/family'), { recursive: true });
+  const moved = { ...p, familyPath: p.familyPath!.replace('/data/upload/', '/data/library/') };
+  writeFileSync(local(moved.familyPath), readFileSync(local(p.familyPath!)));
+  rmSync(local(p.familyPath!));
+  assert.notEqual(ino(moved.originalPath), ino(moved.familyPath));
+
+  assert.equal((await run([moved], offShare))[0]!.result, 'linked');
+  assert.equal(ino(moved.originalPath), ino(moved.familyPath));
+});
+
 test('missing file, no family copy, path outside the library → failed with a reason', async () => {
   const gone = pair('x', null);
   const none = pair('y', 'y', { familyPath: null });
   const outside = pair('z', 'z', { familyPath: '/etc/passwd' });
   const results = await linkToFamily(
-    { pairs: async () => [gone, none, outside], localPath: (p) => (p.startsWith('/data/') ? local(p) : null) },
+    { pairs: async () => [gone, none, outside], localPath: (p) => (p.startsWith('/data/') ? local(p) : null), onShare },
     ['ignored'],
   );
   assert.deepEqual(results.map((r) => [r.result, 'reason' in r ? r.reason : '']), [

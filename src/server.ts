@@ -28,7 +28,8 @@ export type ServerDeps = {
   guard: () => GuardResult | undefined;
   queue: Pick<
     Queue,
-    'enqueue' | 'retry' | 'counts' | 'failed' | 'unfinishedAssetIds' | 'unfinishedAtStep' | 'retrying' | 'list' | 'events'
+    | 'enqueue' | 'retry' | 'counts' | 'failed' | 'unfinishedAssetIds' | 'unfinishedAtStep' | 'waitingAt' | 'retrying' | 'list'
+    | 'events'
   >;
   worker: Pick<Worker, 'kick' | 'state' | 'recheck'>;
 };
@@ -420,6 +421,8 @@ export async function buildApp(deps: ServerDeps, opts: AppOptions = {}): Promise
       movesDone: deps.queue.counts('move').done, // for the Storage Template reminder
       // Moves copied and linked, waiting for Immich to make the family copy's thumbnails.
       processingThumbnails: deps.queue.unfinishedAtStep('linked'),
+      // Moves archived, waiting for Immich to move their files from upload/ to the library share.
+      waitingForShare: deps.queue.waitingAt('archived'),
       // Pending after a transient failure, tried again on their own.
       retrying: deps.queue.retrying(),
       failed: failed.map((f) => ({

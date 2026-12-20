@@ -14,7 +14,7 @@ import { after, before, test } from 'node:test';
 import { loadConfig } from '../../src/config.ts';
 import { createDb } from '../../src/immich/db.ts';
 import { createImmich, type GridItem, type Member } from '../../src/immich/index.ts';
-import { mapImmichPath } from '../../src/immich/paths.ts';
+import { mapImmichPath, onShare } from '../../src/immich/paths.ts';
 import { openQueue } from '../../src/queue.ts';
 import { buildApp } from '../../src/server.ts';
 import { createWorker } from '../../src/worker.ts';
@@ -82,6 +82,8 @@ const assertLinked = async (originalId: string) => {
   const paths = await db.query<{ id: string; originalPath: string }>(
     `SELECT id, "originalPath" FROM asset WHERE id = ANY($1::uuid[])`, [[originalId, familyId_]],
   );
+  // upload/ on its own mount (dev:up:split): done means both filed on the share, linked there.
+  for (const p of paths) assert.ok(onShare(p.originalPath, config.library), `${p.id} still in upload/: ${p.originalPath}`);
   const [o, f] = [originalId, familyId_].map((id) => statSync(mapImmichPath(paths.find((p) => p.id === id)!.originalPath, config.library)!));
   assert.equal(o!.ino, f!.ino, `${originalId}: same inode`);
   assert.ok(o!.nlink >= 2, `${originalId}: ${o!.nlink} links`);

@@ -18,7 +18,7 @@ export type JobDeps = {
   queue: Queue;
   immich: Pick<
     Immich,
-    | 'copyToFamily' | 'albumsOf' | 'archive' | 'linkToFamily' | 'missingThumbnails' | 'prepareGiveBack' | 'restore'
+    | 'copyToFamily' | 'albumsOf' | 'archive' | 'linkToFamily' | 'offShare' | 'missingThumbnails' | 'prepareGiveBack' | 'restore'
     | 'deleteFromFamily' | 'addToFamilyAlbum' | 'sourceAlbum' | 'deleteSourceAlbum'
   >;
 };
@@ -29,6 +29,13 @@ export type JobDeps = {
  */
 export const THUMBNAIL_STALL_MS = 30 * 60_000;
 
+/**
+ * A move waiting for its files on the library share fails once Immich filed no move's files there
+ * for this long (and it waited at least as long): long enough for a share that is asleep or off
+ * for the night. Retry waits again.
+ */
+export const SHARE_STALL_MS = 24 * 60 * 60_000;
+
 const originalsOf = (job: Job): string[] => job.originals ?? [job.sourceAssetId];
 
 /**
@@ -36,7 +43,7 @@ const originalsOf = (job: Job): string[] => job.originals ?? [job.sourceAssetId]
  * so a crash or a failure resumes cleanly.
  *
  *   queued ──copyToFamily──▶ copied [──addToFamilyAlbum──▶ albumed] ──archive──▶ archived
- *          ──linkToFamily──▶ linked ──missingThumbnails──▶ thumbnailed (done)
+ *          ──linkToFamily [+ offShare]──▶ linked ──missingThumbnails──▶ thumbnailed (done)
  *
  * albumed only for a move into a family album: the picked asset's family copy goes in (a stack's
  * primary, a live photo's still, as Immich's own "Add to album" does). An album deleted meanwhile
@@ -46,6 +53,11 @@ const originalsOf = (job: Job): string[] => job.originals ?? [job.sourceAssetId]
  * leaves the member's timeline untouched. A live photo moves with its video, a stack whole
  * (copyToFamily returns the originals, recorded with 'copied', and how many files they are, for
  * the history).
+ *
+ * With upload/ on its own mount, a new file waits there until Immich moves it to the library share
+ * (Storage Template Migration; days, if the share is off). Pairs on 1 filesystem are linked at
+ * once, but Immich's move may split them again: so until every file is on the share this returns
+ * 'waiting' at 'archived', and checkShare lets the link step run again once they all are.
  *
  * Immich makes the family copy's thumbnail and preview in its own time (hours behind for a big
  * batch): until then this returns 'waiting', and checkThumbnails finishes the move later.
@@ -104,7 +116,8 @@ export async function runMove(deps: JobDeps, job: Job): Promise<'done' | 'waitin
   }
   if (step === 'archived') {
     // Store each photo once. A failure here is safe: both files still exist, just twice.
-    const results = await deps.immich.linkToFamily(originals ?? [job.sourceAssetId]);
+    const ids = originals ?? [job.sourceAssetId];
+    const results = await deps.immich.linkToFamily(ids);
     const mismatches = results.filter((r) => r.result === 'mismatch').length;
     if (mismatches) deps.queue.bump(LINK_MISMATCH, mismatches);
     const problems = results.flatMap((r) => (r.result === 'mismatch' || r.result === 'failed' ? [r] : []));
@@ -112,6 +125,7 @@ export async function runMove(deps: JobDeps, job: Job): Promise<'done' | 'waitin
       const err = new Error([...new Set(problems.map((r) => `not linked: ${r.reason}`))].join('; '));
       throw problems.every((r) => r.result === 'failed' && r.transient) ? transient(err) : err;
     }
+    if (results.some((r) => r.result === 'pending') || (await deps.immich.offShare(ids)).size) return 'waiting';
     step = 'linked';
     deps.queue.advance(job.id, { step });
   }
@@ -137,7 +151,7 @@ export async function checkThumbnails(
   { now = Date.now(), stallMs = THUMBNAIL_STALL_MS, since = 0 } = {},
 ): Promise<{ done: Job[]; failed: { job: Job; error: string }[] }> {
   const out: { done: Job[]; failed: { job: Job; error: string }[] } = { done: [], failed: [] };
-  const waiting = deps.queue.waiting();
+  const waiting = deps.queue.waiting().filter((j) => j.step === 'linked');
   if (!waiting.length) return out;
   const missing = await deps.immich.missingThumbnails(waiting.flatMap(originalsOf));
   const still: Job[] = [];
@@ -154,6 +168,41 @@ export async function checkThumbnails(
     const from = Math.max(Date.parse(job.waitingSince!), last ? Date.parse(last) : 0, since);
     if (now - from > stallMs) {
       const error = `Immich made no thumbnails for ${Math.round(stallMs / 60_000)} min: check Immich's Generate Thumbnails job, then Retry`;
+      deps.queue.fail(job.id, error);
+      out.failed.push({ job, error });
+    }
+  }
+  return out;
+}
+
+/**
+ * All moves waiting for their files on the library share at once, 1 database query: those whose
+ * files are all there stop waiting, and the worker claims them again to link (or link again) on
+ * the share. Fails a move only when no move got there for SHARE_STALL_MS, counted as in
+ * checkThumbnails. Returns the jobs it let go on and those it failed (with the error).
+ */
+export async function checkShare(
+  deps: JobDeps,
+  { now = Date.now(), stallMs = SHARE_STALL_MS, since = 0 } = {},
+): Promise<{ ready: Job[]; failed: { job: Job; error: string }[] }> {
+  const out: { ready: Job[]; failed: { job: Job; error: string }[] } = { ready: [], failed: [] };
+  const waiting = deps.queue.waiting().filter((j) => j.step === 'archived');
+  if (!waiting.length) return out;
+  const off = await deps.immich.offShare(waiting.flatMap(originalsOf));
+  const still: Job[] = [];
+  for (const job of waiting) {
+    if (originalsOf(job).some((id) => off.has(id))) {
+      still.push(job);
+    } else {
+      deps.queue.release(job.id);
+      out.ready.push(job);
+    }
+  }
+  const last = deps.queue.lastStepAt('linked');
+  for (const job of still) {
+    const from = Math.max(Date.parse(job.waitingSince!), last ? Date.parse(last) : 0, since);
+    if (now - from > stallMs) {
+      const error = `Immich filed no photos on the library share for ${Math.round(stallMs / 3_600_000)} h: check the share and Immich's Storage Template Migration, then Retry`;
       deps.queue.fail(job.id, error);
       out.failed.push({ job, error });
     }
@@ -318,9 +367,10 @@ export function createWorker(
       if (Date.now() - lastCheck >= waitCheckMs) {
         lastCheck = Date.now();
         const checked = await checkThumbnails(deps, { since: resumedAt });
+        const share = await checkShare(deps, { since: resumedAt });
         for (const job of checked.done) deps.log.info(`${job.kind} ${job.id} done: ${job.sourceAssetId}`);
-        for (const { job, error } of checked.failed) deps.log.error(`${job.kind} ${job.id} failed: ${error}`);
-        if (checked.done.length || checked.failed.length) deps.onChange?.();
+        for (const { job, error } of [...checked.failed, ...share.failed]) deps.log.error(`${job.kind} ${job.id} failed: ${error}`);
+        if (checked.done.length || checked.failed.length || share.ready.length || share.failed.length) deps.onChange?.();
       }
       const job = deps.queue.claimNext();
       if (!job) {
@@ -377,9 +427,9 @@ export function createWorker(
   };
   const kick = (): void => start(false);
 
-  // While moves wait for thumbnails, come back for the next check; while jobs wait to be tried
-  // again, come back when the first is due. A paused worker comes back to check whether it can
-  // go on.
+  // While moves wait (for the share or thumbnails), come back for the next check; while jobs wait
+  // to be tried again, come back when the first is due. A paused worker comes back to check
+  // whether it can go on.
   const scheduleWake = (): void => {
     clearTimeout(wakeTimer);
     if (paused) {
@@ -390,7 +440,7 @@ export function createWorker(
     }
     const delays: number[] = [];
     try {
-      if (deps.queue.unfinishedAtStep('linked')) delays.push(waitCheckMs - (Date.now() - lastCheck));
+      if (deps.queue.unfinishedAtStep('linked') || deps.queue.waitingAt('archived')) delays.push(waitCheckMs - (Date.now() - lastCheck));
       const due = deps.queue.nextRetryAt();
       if (due) delays.push(Date.parse(due) - Date.now());
     } catch {

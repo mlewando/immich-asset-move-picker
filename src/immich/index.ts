@@ -17,8 +17,8 @@ import { createDb } from './db.ts';
 import { transient } from './errors.ts';
 import { checkGuard, GUARD_QUERY_TIMEOUT_MS, type GuardResult } from './guard.ts';
 import { deleteFromFamily, prepareGiveBack, type GiveBackPlan } from './giveback.ts';
-import { linkToFamily, sqlLinkPairs, type LinkResult } from './link.ts';
-import { mapImmichPath } from './paths.ts';
+import { linkToFamily, sqlLinkPairs, sqlOffShare, type LinkResult } from './link.ts';
+import { mapImmichPath, onShare } from './paths.ts';
 import { missingThumbnails } from './thumbnails.ts';
 import { setVisibility, type VisibilityResult } from './visibility.ts';
 
@@ -75,6 +75,11 @@ export type Immich = {
    * 'mismatch' = the files differ.
    */
   linkToFamily(originalIds: string[]): Promise<LinkResult[]>;
+  /**
+   * The originals whose files (or their family copies') Immich hasn't moved from upload/ to the
+   * library share yet; always none when upload/ is on the share. Database only, no file access.
+   */
+  offShare(originalIds: string[]): Promise<Set<string>>;
   /**
    * The originals whose family copy Immich hasn't made a thumbnail and preview for yet (it does
    * that after an upload, in its own job queue). 1 query, however many originals.
@@ -176,7 +181,15 @@ export function createImmich(cfg: {
     prepareGiveBack: async (id) => prepareGiveBack(db, await familyId(), id),
     deleteFromFamily: async (ids) => deleteFromFamily(db, api, await familyId(), ids),
     linkToFamily: (ids) =>
-      linkToFamily({ pairs: sqlLinkPairs(db, familyId), localPath: (p) => mapImmichPath(p, cfg.library) }, ids),
+      linkToFamily(
+        {
+          pairs: sqlLinkPairs(db, familyId),
+          localPath: (p) => mapImmichPath(p, cfg.library),
+          onShare: (p) => onShare(p, cfg.library),
+        },
+        ids,
+      ),
+    offShare: async (ids) => (cfg.library.uploadDir ? sqlOffShare(db, await familyId(), ids) : new Set()),
     missingThumbnails: async (ids) => missingThumbnails(db, await familyId(), ids),
 
     familyAlbums: async () => albums.familyAlbums(db, await familyId()),

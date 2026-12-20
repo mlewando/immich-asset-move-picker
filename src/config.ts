@@ -9,7 +9,9 @@ export type Config = {
   db: { host: string; port: number; database: string; user: string; password: string };
   // thumbsDir: where Immich's /data/thumbs is visible to the picker. Production mounts it at the
   // same path (the default); a native dev run points it into dev/.data.
-  library: { mount: string; subdirs: string[]; thumbsDir: string };
+  // uploadDir: where Immich's /data/upload is visible, when it is not on the library share (a
+  // local disk); null = under the library mount like the other subdirs.
+  library: { mount: string; subdirs: string[]; thumbsDir: string; uploadDir: string | null };
   metricsDir: string;
   // The picker's own state: the job queue and the login sessions (SQLite). Not backed up: only
   // work in flight and who is logged in.
@@ -105,6 +107,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const thumbsDir = env.PICKER_THUMBS_DIR?.trim() || '/data/thumbs';
   if (!isAbsolute(thumbsDir)) problems.push('PICKER_THUMBS_DIR must be an absolute path');
 
+  const uploadDir = env.PICKER_UPLOAD_DIR?.trim() || null;
+  if (uploadDir && !isAbsolute(uploadDir)) problems.push('PICKER_UPLOAD_DIR must be an absolute path');
+
   const metricsDir = required('PICKER_METRICS_DIR');
   if (metricsDir && !isAbsolute(metricsDir)) problems.push('PICKER_METRICS_DIR must be an absolute path');
 
@@ -173,7 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     listen,
     immich: { apiUrl, familyApiKey },
     db,
-    library: { mount, subdirs, thumbsDir },
+    library: { mount, subdirs, thumbsDir, uploadDir },
     metricsDir,
     dataDir,
     jobHistoryDays,

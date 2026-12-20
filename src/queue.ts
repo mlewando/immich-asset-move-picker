@@ -60,7 +60,8 @@ export type ListedJob = Job & {
 /** 1 entry of a job's history, oldest first. */
 export type JobEvent = {
   at: string;
-  // queued; step (a step done); waiting (for Immich's thumbnails); retrying (a transient failure,
+  // queued; step (a step done); waiting (for Immich: at 'archived' to move the files to the
+  // library share, at 'linked' to make the thumbnails); retrying (a transient failure,
   // tried again later on its own); failed (waits for Retry); retried (the curator's Retry);
   // resumed (after a restart); done; album (the source album deleted or kept, see AlbumCleanup:
   // outcome says which).
@@ -133,8 +134,14 @@ export type Queue = {
   wait(id: number): void;
   /** The waiting jobs, oldest first. */
   waiting(): Job[];
+  /** Waiting jobs at this step. */
+  waitingAt(step: Step): number;
+  /** A waiting job stops waiting: claimed again 1 by 1, at the same step. */
+  release(id: number): void;
   /** updated_at of the latest job done at this step (ISO), or null. */
   lastDoneAt(step: Step): string | null;
+  /** When any job last completed this step (ISO), from the history; null when none is left. */
+  lastStepAt(step: Step): string | null;
   /** Failed → pending, attempts afresh; any wait starts afresh. `by`: the curator. */
   retry(id: number, by?: string | null): boolean;
   /** Pending or running jobs at this step. */
@@ -309,7 +316,10 @@ export function openQueue(path: string): Queue {
         WHERE id = ?`,
     ),
     waiting: db.prepare(`SELECT * FROM job WHERE status = 'pending' AND waiting_since IS NOT NULL ORDER BY id`),
+    waitingAt: db.prepare(`SELECT count(*) AS n FROM job WHERE status = 'pending' AND waiting_since IS NOT NULL AND step = ?`),
+    release: db.prepare(`UPDATE job SET waiting_since = NULL, updated_at = ${NOW} WHERE id = ? AND status = 'pending'`),
     lastDoneAt: db.prepare(`SELECT max(updated_at) AS t FROM job WHERE step = ? AND status = 'done'`),
+    lastStepAt: db.prepare(`SELECT max(at) AS t FROM job_event WHERE type IN ('step', 'done') AND step = ?`),
     retry: db.prepare(
       `UPDATE job SET status = 'pending', waiting_since = NULL, attempts = 0, retry_at = NULL, updated_at = ${NOW}
         WHERE id = ? AND status = 'failed'`,
@@ -425,7 +435,10 @@ export function openQueue(path: string): Queue {
         sql.wait.run(id);
       }),
     waiting: () => (sql.waiting.all() as Row[]).map(toJob),
+    waitingAt: (step) => Number((sql.waitingAt.get(step) as Row).n),
+    release: (id) => void sql.release.run(id),
     lastDoneAt: (step) => ((sql.lastDoneAt.get(step) as Row).t as string | null) ?? null,
+    lastStepAt: (step) => ((sql.lastStepAt.get(step) as Row).t as string | null) ?? null,
     retry: (id, by = null) =>
       transaction(db, () => {
         const ok = Number(sql.retry.run(id).changes) > 0;

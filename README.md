@@ -74,7 +74,13 @@ and of Done are 1 Tab stop each the same way; Enter or Space opens the job.
   picker stays read-only. Since 1.0.0 both need the album ones: give the key `album.create` and
   `albumAsset.create`, and run `dev/picker-db.sql` again.
 - The Immich **library mounted read-write as 1 mount** (hard links don't work across mounts), and
-  Immich's thumbnails directory (read-only is enough).
+  Immich's thumbnails directory (read-only is enough). Immich's `upload/` may instead be on its
+  own mount, e.g. a local disk so an upload never waits for a sleeping NAS: then set
+  `PICKER_UPLOAD_DIR` (since 1.3.0; without it nothing changes) and have Immich's Storage
+  Template on, so new files move on to `library/` on the share. A move then waits ("waiting for
+  the library share") until Immich has moved all its files there, links them there, and fails
+  only when no move's files got there for 24 h. Read-write, the picker links photos still in
+  `upload/` early to save space; read-only is enough.
 - An **OpenID Connect provider** (e.g. Authelia): the picker is its client and logs users in
   itself, no auth proxy needed. Register a confidential client with:
   - redirect URI `<PICKER_PUBLIC_URL>/oauth2/callback`;
@@ -124,6 +130,7 @@ because it names internal errors.
 | `PGHOST` `PGPORT` `PGDATABASE` `PGUSER` `PGPASSWORD` | Immich's Postgres, as the picker's role |
 | `PICKER_LIBRARY_MOUNT` | where the library is mounted, e.g. `/library` |
 | `PICKER_LIBRARY_SUBDIRS` | library subdirectories, e.g. `upload,library,backups,encoded-video` (Immich's `/data/<subdir>/…` → `<mount>/<subdir>/…`) |
+| `PICKER_UPLOAD_DIR` | optional: where Immich's `/data/upload` is mounted when it is not on the library share, e.g. `/upload` (`/data/upload/…` → `<dir>/…`); default under `PICKER_LIBRARY_MOUNT` |
 | `PICKER_THUMBS_DIR` | Immich's thumbnails directory (default `/data/thumbs`) |
 | `PICKER_DATA_DIR` | the app's own state: the SQLite job queue and login sessions; no backup needed |
 | `PICKER_JOB_HISTORY_DAYS` | days a done job and its history stay on the Queue page, default `90`; `0` keeps them all |
@@ -147,8 +154,10 @@ copies are filed into their folders (the app reminds you).
 ## Metrics
 `immich_picker.prom`, a node_exporter textfile, rewritten after every job and every 60 s:
 `immich_picker_guard_ok`, `immich_picker_moves_failed`, `immich_picker_moves_pending`,
-`immich_picker_oldest_pending_age_seconds`, `immich_picker_link_mismatch_total` (files not
-linked because they differ) and `immich_picker_last_write_timestamp_seconds`.
+`immich_picker_oldest_pending_age_seconds`, `immich_picker_moves_waiting_for_share` (moves
+waiting for Immich to move their files from a separate `upload/` to the library share),
+`immich_picker_link_mismatch_total` (files not linked because they differ) and
+`immich_picker_last_write_timestamp_seconds`.
 
 ## Development
 Needs Node 24 and Docker. Everything runs against a throwaway local Immich (v3.4.3, the newest
@@ -172,6 +181,8 @@ starts it afresh.
 To test another Immich version (before adding it to the supported ones), start over with it
 (Immich can't downgrade its database): `npm run dev:reset`, then `export IMMICH_VERSION=v3.5.0`,
 `npm run dev:up`, `npm run dev:seed`, `npm run test:int`.
+To test with `upload/` on its own mount, the same with `npm run dev:up:split` in place of
+`npm run dev:up` ([`dev/compose.split-upload.yml`](dev/compose.split-upload.yml)).
 `npm run dev:app` runs without a login. To try the real one, a local Authelia (the homelab's
 version, the same picker client and group policy) runs next to Immich:
 ```sh

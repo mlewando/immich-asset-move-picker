@@ -147,6 +147,12 @@ test('rejects bad values', () => {
   assert.deepEqual(problemsOf({ ...valid, PICKER_LIBRARY_SUBDIRS: ' , ' }), [
     'PICKER_LIBRARY_SUBDIRS must list at least 1 subdir',
   ]);
+  assert.deepEqual(problemsOf({ ...valid, PICKER_UPLOAD_DIR: 'upload' }), ['PICKER_UPLOAD_DIR must be an absolute path']);
+});
+
+test('upload dir: optional, default none (upload under the library mount)', () => {
+  assert.equal(loadConfig(valid).library.uploadDir, null);
+  assert.equal(loadConfig({ ...valid, PICKER_UPLOAD_DIR: ' /upload ' }).library.uploadDir, '/upload');
 });
 
 test('error message never contains secret values', () => {

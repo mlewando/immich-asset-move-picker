@@ -59,7 +59,9 @@ export function stateOf(job) {
   if (job.status === 'done') return { text: job.failures ? `Done • ${job.failures}× failed` : 'Done', tone: job.failures ? 'warn' : 'ok' };
   if (job.retryAt) return { text: `Retrying at ${clock(job.retryAt)}`, tone: 'warn' };
   if (job.status === 'running') return { text: next(job) ?? job.step, tone: 'busy' };
-  if (job.waitingSince) return { text: 'Processing thumbnails', tone: 'busy' };
+  if (job.waitingSince) {
+    return { text: job.step === 'archived' ? 'Waiting for the library share' : 'Processing thumbnails', tone: 'busy' };
+  }
   return { text: job.step === 'queued' ? 'Queued' : `Queued • ${next(job) ?? job.step}`, tone: 'idle' };
 }
 
@@ -106,7 +108,11 @@ export function eventOf(e) {
     case 'done':
       return { text: DONE_STEP[e.step] ?? e.step, kind: 'done' };
     case 'waiting':
-      return { text: 'Waiting for Immich to make the thumbnails', kind: 'wait' };
+      // archived: Immich is still to move the files from upload/ to the library share.
+      return {
+        text: e.step === 'archived' ? 'Waiting for Immich to file the photos on the library share' : 'Waiting for Immich to make the thumbnails',
+        kind: 'wait',
+      };
     case 'retrying':
       return { text: 'Failed, trying again on its own', kind: 'warn' };
     case 'failed':

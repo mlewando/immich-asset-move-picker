@@ -129,6 +129,7 @@ export function JobsIndicator({ summary, readOnly, checking, onCheckAgain, onRet
     fn(...args);
   };
   const detail = [
+    summary.waitingForShare > 0 && `${summary.waitingForShare} waiting for the library share`,
     summary.processingThumbnails > 0 && `${summary.processingThumbnails} processing thumbnails`,
     summary.retrying > 0 && `${summary.retrying} retrying`,
   ].filter(Boolean);

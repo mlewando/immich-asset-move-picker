@@ -8,6 +8,7 @@ export type MetricsState = {
   failed: number;
   pending: number; // queued or running
   oldestPendingAt: string | null; // ISO
+  waitingForShare: number;
   linkMismatchTotal: number;
 };
 
@@ -23,6 +24,12 @@ export function renderMetrics(s: MetricsState, now: Date): string {
     metric('immich_picker_moves_failed', 'gauge', 'Jobs (moves and give backs) that failed and wait for a Retry.', s.failed),
     metric('immich_picker_moves_pending', 'gauge', 'Jobs (moves and give backs) queued or running.', s.pending),
     metric('immich_picker_oldest_pending_age_seconds', 'gauge', 'Age of the oldest queued or running job (0 when none).', age),
+    metric(
+      'immich_picker_moves_waiting_for_share',
+      'gauge',
+      'Moves waiting for Immich to move their files from upload/ to the library share (upload/ on its own mount).',
+      s.waitingForShare,
+    ),
     metric('immich_picker_link_mismatch_total', 'counter', 'Pairs not hard-linked because the files differ.', s.linkMismatchTotal),
     metric('immich_picker_last_write_timestamp_seconds', 'gauge', 'When this file was written (Unix time).', nowS),
   ].join('');

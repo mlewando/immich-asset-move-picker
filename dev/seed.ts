@@ -15,6 +15,8 @@ const API = 'http://127.0.0.1:2283/api';
 const IMMICH_IMAGE = `ghcr.io/immich-app/immich-server:${process.env.IMMICH_VERSION || 'v3.4.3'}`;
 const PASSWORD = 'password123';
 const PICKER_DB = { user: 'immich_picker', password: 'picker-dev' };
+// Immich's upload/ bind-mounted on its own (dev/compose.split-upload.yml creates the directory).
+const SPLIT_UPLOAD = existsSync(join(DATA, 'upload'));
 
 // Exactly the permissions the picker needs (see README), so the tests catch a missing one.
 const FAMILY_KEY_NAME = 'family-picker';
@@ -202,6 +204,13 @@ async function familyApiKey(token: string): Promise<string> {
   return created.secret;
 }
 
+async function enableStorageTemplate(adminToken: string): Promise<void> {
+  const config = await api<{ storageTemplate: Record<string, unknown> }>('GET', '/system-config', { token: adminToken });
+  if (config.storageTemplate.enabled === true) return;
+  config.storageTemplate.enabled = true;
+  await api('PUT', '/system-config', { token: adminToken, body: config });
+}
+
 function convergePickerDb(): void {
   execFileSync('docker', [
     ...COMPOSE, 'exec', '-T', 'database', 'psql', '-q', '-v', 'ON_ERROR_STOP=1',
@@ -222,6 +231,12 @@ async function main(): Promise<void> {
     if (!/HTTP 400/.test((err as Error).message)) throw err; // 400 = admin exists already
   }
   await ensureUsers(await login(USERS.admin.email));
+  // Started with dev/compose.split-upload.yml: upload/ on its own mount. Immich then moves new
+  // files on to library/ only with its Storage Template on (before the uploads below).
+  if (SPLIT_UPLOAD) {
+    console.log('upload/ on its own mount: Storage Template on');
+    await enableStorageTemplate(await login(USERS.admin.email));
+  }
 
   for (const who of ['anna', 'bob', 'family'] as const) {
     const token = await login(USERS[who].email);
@@ -252,6 +267,7 @@ async function main(): Promise<void> {
     PICKER_LIBRARY_MOUNT: resolve(DATA, 'immich'),
     PICKER_LIBRARY_SUBDIRS: 'upload,library,backups,encoded-video',
     PICKER_THUMBS_DIR: resolve(DATA, 'immich', 'thumbs'),
+    ...(SPLIT_UPLOAD && { PICKER_UPLOAD_DIR: resolve(DATA, 'upload') }),
     PICKER_METRICS_DIR: resolve(DATA, 'metrics'),
     PICKER_DATA_DIR: resolve(DATA, 'picker'),
   };
